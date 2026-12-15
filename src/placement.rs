@@ -5,7 +5,7 @@ fn center(start: i32, end: i32, extent: i32) -> i32 {
 }
 
 #[cfg(windows)]
-pub fn place(ui: &cpui::Ui<'_>) {
+pub fn place(ui: &cpui::Ui<'_>, install: bool) -> bool {
     use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::{
         Foundation::{POINT, RECT},
@@ -17,10 +17,10 @@ pub fn place(ui: &cpui::Ui<'_>) {
         },
     };
     let Ok(handle) = ui.window_handle() else {
-        return;
+        return false;
     };
     let RawWindowHandle::Win32(win) = handle.as_raw() else {
-        return;
+        return false;
     };
     let hwnd = win.hwnd.get() as *mut std::ffi::c_void;
     let mut cursor = POINT::default();
@@ -31,6 +31,11 @@ pub fn place(ui: &cpui::Ui<'_>) {
     // SAFETY: the current UI thread owns the borrowed live HWND. All output
     // buffers are local and correctly sized. No handles survive this call.
     unsafe {
+        if install
+            && windows_sys::Win32::UI::Shell::SetWindowSubclass(hwnd, Some(fixed_window), 1, 0) == 0
+        {
+            return false;
+        }
         // winit tracks the maximize button separately from border resizing.
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
         if style & WS_MAXIMIZEBOX != 0 {
@@ -46,11 +51,11 @@ pub fn place(ui: &cpui::Ui<'_>) {
             );
         }
         if GetCursorPos(&mut cursor) == 0 {
-            return;
+            return false;
         }
         let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
         if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
-            return;
+            return false;
         }
         let work = info.rcWork;
         // Moving across DPI boundaries can resize the frame synchronously.
@@ -58,7 +63,7 @@ pub fn place(ui: &cpui::Ui<'_>) {
         for _ in 0..2 {
             let mut frame = RECT::default();
             if GetWindowRect(hwnd, &mut frame) == 0 {
-                return;
+                return false;
             }
             let x = center(work.left, work.right, frame.right - frame.left);
             let y = center(work.top, work.bottom, frame.bottom - frame.top);
@@ -79,6 +84,7 @@ pub fn place(ui: &cpui::Ui<'_>) {
             }
         }
     }
+    true
 }
 #[test]
 fn monitor_coordinates() {
@@ -86,4 +92,36 @@ fn monitor_coordinates() {
     assert_eq!(center(1920, 4480, 960), 2720);
     assert_eq!(center(40, 1080, 680), 220);
     assert_eq!(center(-768, -40, 900), -768);
+}
+
+// winit can rewrite GWL_STYLE after showing the window. Keep its other flags
+// intact, including WS_MINIMIZEBOX and the ability to restore from minimized.
+#[cfg(windows)]
+unsafe extern "system" fn fixed_window(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wp: usize,
+    lp: isize,
+    id: usize,
+    _: usize,
+) -> isize {
+    use windows_sys::Win32::UI::{
+        Shell::{DefSubclassProc, RemoveWindowSubclass},
+        WindowsAndMessaging::*,
+    };
+    // SAFETY: installed only on our UI thread. Windows supplies a writable
+    // STYLESTRUCT for WM_STYLECHANGING, valid until we return.
+    unsafe {
+        match msg {
+            WM_SYSCOMMAND if (wp & 0xfff0) == SC_MAXIMIZE as usize => return 0,
+            WM_STYLECHANGING if wp as i32 == GWL_STYLE && lp != 0 => {
+                (*(lp as *mut STYLESTRUCT)).styleNew &= !WS_MAXIMIZEBOX;
+            }
+            WM_NCDESTROY => {
+                RemoveWindowSubclass(hwnd, Some(fixed_window), id);
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
+    }
 }

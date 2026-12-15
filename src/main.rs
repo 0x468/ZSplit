@@ -14,7 +14,7 @@ use std::{
 use zsplit::{Mode, split};
 const PAD: i32 = 24;
 const WIDTH: i32 = 570 + 2 * PAD;
-const HEIGHT: i32 = 540;
+const INITIAL_HEIGHT: i32 = 540;
 struct Job {
     out: PathBuf,
     stop: Arc<AtomicBool>,
@@ -23,6 +23,8 @@ struct Job {
     worker: thread::JoinHandle<std::io::Result<u64>>,
 }
 struct Gui {
+    fitted: bool,
+    recenter: bool,
     #[cfg(windows)]
     placed: bool,
     auto: bool,
@@ -41,6 +43,8 @@ impl Gui {
         Self {
             #[cfg(windows)]
             placed: false,
+            fitted: false,
+            recenter: false,
             auto: false,
             completed: None,
             input: String::new(),
@@ -190,10 +194,10 @@ impl App for Gui {
     }
     fn ui(&mut self, ui: &mut Ui<'_>) {
         #[cfg(windows)]
-        if !self.placed {
-            self.placed = true;
-            placement::place(ui);
+        if !self.placed || self.recenter {
+            self.placed = placement::place(ui, !self.placed);
         }
+        self.recenter = false;
         self.poll();
         if self.job.is_none() {
             if let Some(p) = ui
@@ -212,14 +216,7 @@ impl App for Gui {
                 }
             }
         }
-        ui.text("GWF")
-            .text_size(36)
-            .italic()
-            .font_weight(cpui::FontWeight::BOLD)
-            .text_color(cpui::Color::hex(0x7c70f0).alpha(0.09))
-            .absolute()
-            .right(-3)
-            .bottom(0);
+        let mut bottom = 0.;
         ui.column().p(PAD).gap(12).children(|ui| {
             let busy = self.job.is_some();
             ui.column().gap(12).disabled(busy).children(|ui| {
@@ -322,11 +319,39 @@ impl App for Gui {
                 if ui.button("取消拆分").w(570).clicked() {
                     self.job.as_ref().unwrap().stop.store(true, Relaxed)
                 }
-            } else if ui.button("开始拆分").primary().w(570).clicked() {
-                self.launch();
-                ui.request_repaint()
+            } else {
+                let action = ui.button("开始拆分").primary().w(570).response();
+                let rect = action.rect();
+                bottom = rect.y + rect.h;
+                if action.clicked() {
+                    self.launch();
+                    ui.request_repaint()
+                }
             }
         });
+        // Response geometry belongs to the previous layout pass.
+        if !self.fitted {
+            if bottom > 0. {
+                let height = bottom.ceil() + PAD as f32;
+                self.fitted = true;
+                if (ui.window_size().1 - height).abs() > 0.5 {
+                    ui.set_window_size(WIDTH, height);
+                    self.recenter = true;
+                    ui.request_repaint();
+                }
+            } else {
+                ui.request_repaint();
+            }
+        }
+        // Last in paint order, absolute and non-selectable.
+        ui.text("GWF")
+            .text_size(36)
+            .italic()
+            .font_weight(cpui::FontWeight::BOLD)
+            .text_color(cpui::Color::hex(0x7c70f0).alpha(0.09))
+            .absolute()
+            .right(-3)
+            .bottom(0);
     }
 }
 fn main() -> Result<(), cpui::Error> {
@@ -340,7 +365,7 @@ fn main() -> Result<(), cpui::Error> {
                 cpui::Bitmap::from_rgba(64, 64, include_bytes!("../assets/icon.rgba").as_slice())
                     .unwrap(),
             )
-            .size(WIDTH, HEIGHT)
+            .size(WIDTH, INITIAL_HEIGHT)
             .resizable(false),
         app,
     )
@@ -354,18 +379,33 @@ fn gui_flow() {
     std::fs::write(&src, b"hello\r\nworld").unwrap();
     let mut app = Gui::new();
     app.choose(src);
-    let mut h = Harness::with(Setup::new().size(WIDTH, HEIGHT), app);
+    let mut h = Harness::with(Setup::new().size(WIDTH, INITIAL_HEIGHT), app);
     let start = h.find(Role::Button, "开始拆分").unwrap().rect();
     assert_eq!(start.x, PAD as f32);
     assert_eq!(WIDTH as f32 - start.x - start.w, PAD as f32);
-    assert!(start.y + start.h + 36. <= HEIGHT as f32);
+    assert!(start.y + start.h + PAD as f32 <= INITIAL_HEIGHT as f32);
+    h.app.fitted = false;
+    let (w, height) = h.frame().window_size.expect("measured startup size");
+    assert_eq!(height, start.y + start.h + PAD as f32);
+    h.resize(w, height);
+    assert!(h.frame().window_size.is_none());
     assert!(!h.app.auto);
     assert!(h.find(Role::Button, "打开目录").is_none());
     h.click(Role::Button, "128");
     assert_eq!(h.app.size, "128");
     h.click(Role::Button, "严格大小");
     assert!(h.app.mode == Mode::Exact);
-    h.click(Role::Button, "开始拆分");
+    // Find actual watermark ink over the flat, right-hand side of the button.
+    let image = h.snapshot();
+    let mut hit = None;
+    for y in (start.y + start.h - 12.) as usize..(start.y + start.h - 2.) as usize {
+        let row = &image.pixels[y * image.width as usize..];
+        if let Some(x) = (500..584).find(|&x| row[x] != row[460]) {
+            hit = Some((x as f32, y as f32));
+            break;
+        }
+    }
+    h.click_at(hit.expect("watermark must paint above the button"));
     for _ in 0..100 {
         std::thread::sleep(Duration::from_millis(5));
         h.frame();

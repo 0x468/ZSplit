@@ -1,6 +1,6 @@
 [package]
 name="zsplit"
-version="0.2.2"
+version="0.2.3"
 edition="2024"
 [dependencies]
 cpui="=0.3.0"
@@ -14,4 +14,4 @@ cpui-test="=0.3.0"
 winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
