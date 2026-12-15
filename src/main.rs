@@ -12,6 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 use zsplit::{Mode, split};
+const PAD: i32 = 24;
+const WIDTH: i32 = 570 + 2 * PAD;
+const HEIGHT: i32 = 540;
 struct Job {
     out: PathBuf,
     stop: Arc<AtomicBool>,
@@ -210,17 +213,16 @@ impl App for Gui {
             }
         }
         ui.text("GWF")
-            .text_size(52)
+            .text_size(36)
             .italic()
             .font_weight(cpui::FontWeight::BOLD)
             .text_color(cpui::Color::hex(0x7c70f0).alpha(0.09))
             .absolute()
             .right(-3)
             .bottom(0);
-        ui.column().p(28).gap(14).children(|ui| {
-            ui.heading("ZSplit   /   日志拆分");
+        ui.column().p(PAD).gap(12).children(|ui| {
             let busy = self.job.is_some();
-            if !busy {
+            ui.column().gap(12).disabled(busy).children(|ui| {
                 ui.text("源文件").muted();
                 let old = self.input.clone();
                 ui.row().gap(10).children(|ui| {
@@ -297,21 +299,25 @@ impl App for Gui {
                         self.total as f64 / 1048576.,
                         self.total.div_ceil(s)
                     ));
+                } else {
+                    ui.text("请填写正整数 MiB");
                 }
-            } else {
-                ui.text("正在拆分，请保持源文件不变。");
+            });
+            if busy {
                 ui.request_repaint_after(Duration::from_millis(100));
             }
             ui.progress(self.progress).w(570);
-            ui.row().gap(12).children(|ui| {
-                ui.text(&self.status);
+            ui.row().gap(12).h(32).children(|ui| {
+                ui.text(&self.status)
+                    .w(450)
+                    .truncate()
+                    .tooltip(&self.status);
                 if self.completed.is_some() && ui.button("打开目录").clicked() {
                     self.open_result()
                 }
             });
-            if !busy {
-                ui.checkbox(&mut self.auto, "完成后自动打开输出目录");
-            }
+            ui.checkbox(&mut self.auto, "完成后自动打开输出目录")
+                .disabled(busy);
             if busy {
                 if ui.button("取消拆分").w(570).clicked() {
                     self.job.as_ref().unwrap().stop.store(true, Relaxed)
@@ -334,8 +340,8 @@ fn main() -> Result<(), cpui::Error> {
                 cpui::Bitmap::from_rgba(64, 64, include_bytes!("../assets/icon.rgba").as_slice())
                     .unwrap(),
             )
-            .size(640, 680)
-            .min_size(640, 680),
+            .size(WIDTH, HEIGHT)
+            .resizable(false),
         app,
     )
 }
@@ -348,7 +354,11 @@ fn gui_flow() {
     std::fs::write(&src, b"hello\r\nworld").unwrap();
     let mut app = Gui::new();
     app.choose(src);
-    let mut h = Harness::with(Setup::new().size(640, 680), app);
+    let mut h = Harness::with(Setup::new().size(WIDTH, HEIGHT), app);
+    let start = h.find(Role::Button, "开始拆分").unwrap().rect();
+    assert_eq!(start.x, PAD as f32);
+    assert_eq!(WIDTH as f32 - start.x - start.w, PAD as f32);
+    assert!(start.y + start.h + 36. <= HEIGHT as f32);
     assert!(!h.app.auto);
     assert!(h.find(Role::Button, "打开目录").is_none());
     h.click(Role::Button, "128");
@@ -368,6 +378,7 @@ fn gui_flow() {
         std::fs::read(root.join("example_split/example.part000001.log")).unwrap(),
         b"hello\r\nworld"
     );
+    assert_eq!(start.y, h.find(Role::Button, "开始拆分").unwrap().rect().y);
     assert_eq!(h.app.completed, Some(root.join("example_split")));
     h.frame();
     assert!(h.find(Role::Button, "打开目录").is_some());

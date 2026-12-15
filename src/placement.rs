@@ -11,7 +11,9 @@ pub fn place(ui: &cpui::Ui<'_>) {
         Foundation::{POINT, RECT},
         Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
         UI::WindowsAndMessaging::{
-            GetCursorPos, GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+            GWL_STYLE, GetCursorPos, GetWindowLongW, GetWindowRect, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW, SetWindowPos,
+            WS_MAXIMIZEBOX,
         },
     };
     let Ok(handle) = ui.window_handle() else {
@@ -29,6 +31,20 @@ pub fn place(ui: &cpui::Ui<'_>) {
     // SAFETY: the current UI thread owns the borrowed live HWND. All output
     // buffers are local and correctly sized. No handles survive this call.
     unsafe {
+        // winit tracks the maximize button separately from border resizing.
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if style & WS_MAXIMIZEBOX != 0 {
+            SetWindowLongW(hwnd, GWL_STYLE, (style & !WS_MAXIMIZEBOX) as i32);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
         if GetCursorPos(&mut cursor) == 0 {
             return;
         }
