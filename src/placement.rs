@@ -1,0 +1,73 @@
+// Windows virtual desktop coordinates can be negative. Keep the title bar
+// reachable when the minimum window size exceeds the monitor work area.
+fn center(start: i32, end: i32, extent: i32) -> i32 {
+    start + (end - start - extent).max(0) / 2
+}
+
+#[cfg(windows)]
+pub fn place(ui: &cpui::Ui<'_>) {
+    use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+        UI::WindowsAndMessaging::{
+            GetCursorPos, GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+        },
+    };
+    let Ok(handle) = ui.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win.hwnd.get() as *mut std::ffi::c_void;
+    let mut cursor = POINT::default();
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the current UI thread owns the borrowed live HWND. All output
+    // buffers are local and correctly sized. No handles survive this call.
+    unsafe {
+        if GetCursorPos(&mut cursor) == 0 {
+            return;
+        }
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return;
+        }
+        let work = info.rcWork;
+        // Moving across DPI boundaries can resize the frame synchronously.
+        // Re-read its actual outer dimensions once, without forcing a size.
+        for _ in 0..2 {
+            let mut frame = RECT::default();
+            if GetWindowRect(hwnd, &mut frame) == 0 {
+                return;
+            }
+            let x = center(work.left, work.right, frame.right - frame.left);
+            let y = center(work.top, work.bottom, frame.bottom - frame.top);
+            if (x, y) == (frame.left, frame.top) {
+                break;
+            }
+            if SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            ) == 0
+            {
+                break;
+            }
+        }
+    }
+}
+#[test]
+fn monitor_coordinates() {
+    assert_eq!(center(-1920, 0, 640), -1280);
+    assert_eq!(center(1920, 4480, 960), 2720);
+    assert_eq!(center(40, 1080, 680), 220);
+    assert_eq!(center(-768, -40, 900), -768);
+}

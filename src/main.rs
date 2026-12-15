@@ -1,4 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#[cfg(any(windows, test))]
+mod placement;
 use cpui::{App, FileDialog, Options, Ui};
 use std::{
     path::PathBuf,
@@ -18,6 +20,8 @@ struct Job {
     worker: thread::JoinHandle<std::io::Result<u64>>,
 }
 struct Gui {
+    #[cfg(windows)]
+    placed: bool,
     auto: bool,
     completed: Option<PathBuf>,
     input: String,
@@ -32,6 +36,8 @@ struct Gui {
 impl Gui {
     fn new() -> Self {
         Self {
+            #[cfg(windows)]
+            placed: false,
             auto: false,
             completed: None,
             input: String::new(),
@@ -180,6 +186,11 @@ impl App for Gui {
         }
     }
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        #[cfg(windows)]
+        if !self.placed {
+            self.placed = true;
+            placement::place(ui);
+        }
         self.poll();
         if self.job.is_none() {
             if let Some(p) = ui
